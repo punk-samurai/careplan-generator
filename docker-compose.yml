@@ -1,0 +1,27 @@
+version: "3.9"
+
+services:
+  # ===== Django 后端 =====
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    ports:
+      - "8000:8000"         # 本地 8000 → 容器 8000
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}   # 从 .env 读取
+    volumes:
+      - .:/app              # 代码改了不用重新 build，直接生效
+
+  # ===== React 前端 =====
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    ports:
+      - "3000:3000"         # 本地 3000 → 容器 3000
+    volumes:
+      - ./frontend:/app     # 代码改了不用重新 build
+      - /app/node_modules   # node_modules 不要覆盖
+    depends_on:
+      - backend
