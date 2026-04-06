@@ -1,17 +1,40 @@
-version: "3.9"
-
 services:
+  # ===== PostgreSQL 数据库 =====
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: careplan_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"   # lets you connect with DBeaver from your Mac
+    volumes:
+      - postgres_data:/var/lib/postgresql/data   # data survives container restart
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   # ===== Django 后端 =====
   backend:
     build:
       context: .
       dockerfile: Dockerfile.backend
     ports:
-      - "8000:8000"         # 本地 8000 → 容器 8000
+      - "8000:8000"
     environment:
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}   # 从 .env 读取
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_NAME=careplan_db
+      - DB_USER=postgres
+      - DB_PASSWORD=postgres
     volumes:
-      - .:/app              # 代码改了不用重新 build，直接生效
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy   # wait for postgres to be ready
 
   # ===== React 前端 =====
   frontend:
@@ -19,9 +42,12 @@ services:
       context: .
       dockerfile: Dockerfile.frontend
     ports:
-      - "3000:3000"         # 本地 3000 → 容器 3000
+      - "3000:3000"
     volumes:
-      - ./frontend:/app     # 代码改了不用重新 build
-      - /app/node_modules   # node_modules 不要覆盖
+      - ./frontend:/app
+      - /app/node_modules
     depends_on:
       - backend
+
+volumes:
+  postgres_data:   # named volume — keeps your data even after docker compose down

@@ -1,43 +1,41 @@
-import uuid
-import threading
+import os
 from django.http import JsonResponse
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
+from django.utils import timezone
 import json
 import anthropic
-import os
 
-# ============================================================
-# 内存存储：用字典代替数据库
-# key = order_id (str), value = order dict
-# ============================================================
-orders_store = {}
+from orders.models import Patient, Provider, Order, CarePlan
 
-def call_llm(order_id: str, patient_info: dict):
+
+def call_llm(care_plan, patient, order):
     """
-    同步调用 Claude API 生成 care plan。
-    生成完成后直接更新内存里的 order。
+    Synchronous LLM call — still blocks the user (10-20 sec).
+    We'll fix this in Day 4 with async + message queue.
     """
-    # 先把状态改成 processing
-    orders_store[order_id]["status"] = "processing"
+    # Update status in database
+    care_plan.status = 'processing'
+    care_plan.save()
 
     try:
         client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
 
-        # 把病人信息拼成 prompt
+        # Build prompt from database objects (not from raw dict anymore)
         prompt = f"""
 You are a clinical pharmacist. Generate a professional care plan for the following patient.
 
 Patient Information:
-- Name: {patient_info.get('first_name')} {patient_info.get('last_name')}
-- MRN: {patient_info.get('mrn')}
-- Primary Diagnosis: {patient_info.get('primary_diagnosis')}
-- Medication: {patient_info.get('medication_name')}
-- Additional Diagnoses: {patient_info.get('additional_diagnoses', [])}
-- Medication History: {patient_info.get('medication_history', [])}
-- Patient Records: {patient_info.get('patient_records', '')}
-- Referring Provider: {patient_info.get('referring_provider')}
+- Name: {patient.first_name} {patient.last_name}
+- MRN: {patient.mrn}
+- DOB: {patient.date_of_birth or 'Not provided'}
+- Primary Diagnosis: {order.primary_diagnosis}
+- Medication: {order.medication_name}
+- Additional Diagnoses: {', '.join(order.additional_diagnoses) if order.additional_diagnoses else 'None'}
+- Medication History: {', '.join(order.medication_history) if order.medication_history else 'None'}
+- Patient Records: {order.patient_records or 'None provided'}
+- Referring Provider: {order.provider.name} (NPI: {order.provider.npi})
 
 Generate a care plan with these exact sections:
 1. Problem List / Drug Therapy Problems (DTPs)
@@ -47,28 +45,31 @@ Generate a care plan with these exact sections:
 
 Be specific and clinically detailed.
 """
-
         message = client.messages.create(
-            model="claude-opus-4-6",
+            model="claude-sonnet-4-20250514",
             max_tokens=1500,
             messages=[{"role": "user", "content": prompt}]
         )
 
-        # 成功：更新状态和内容
-        orders_store[order_id]["status"] = "completed"
-        orders_store[order_id]["care_plan_content"] = message.content[0].text
+        # Success: save generated content to database
+        care_plan.status = 'completed'
+        care_plan.content = message.content[0].text
+        care_plan.completed_at = timezone.now()
+        care_plan.save()
 
     except Exception as e:
-        # 失败：记录错误，状态改成 failed
-        orders_store[order_id]["status"] = "failed"
-        orders_store[order_id]["error"] = "Care plan generation failed"
-        print(f"LLM call failed for order {order_id}: {e}")
+        # Failure: mark as failed so we know what happened
+        care_plan.status = 'failed'
+        care_plan.error_message = str(e)
+        care_plan.save()
+        print(f"LLM call failed for care_plan {care_plan.id}: {e}")
 
 
 @method_decorator(csrf_exempt, name='dispatch')
 class OrderView(View):
     """
-    POST /api/orders/   → 创建订单，同步调用 LLM，等待完成
+    POST /api/orders/  →  Create patient/provider/order/careplan in DB,
+                          then synchronously call LLM.
     """
 
     def post(self, request):
@@ -77,47 +78,85 @@ class OrderView(View):
         except json.JSONDecodeError:
             return JsonResponse({"error": "Invalid JSON"}, status=400)
 
-        # 生成唯一 ID
-        order_id = str(uuid.uuid4())
+        # Step 1: Get or create Provider
+        # Brief requirement: same NPI + different name = ERROR (not silent overwrite)
+        npi = body.get('provider_npi', '')
+        name = body.get('referring_provider', '')
+        try:
+            provider = Provider.objects.get(npi=npi)
+            if provider.name != name:
+                return JsonResponse(
+                    {"error": f"Provider NPI {npi} is already registered under a different name: '{provider.name}'. "
+                               f"If this is correct, use the registered name."},
+                    status=400
+                )
+        except Provider.DoesNotExist:
+            provider = Provider.objects.create(npi=npi, name=name)
 
-        # 把订单存到内存，初始状态是 pending
-        orders_store[order_id] = {
-            "id": order_id,
-            "status": "pending",
-            "patient_info": body,
-            "care_plan_content": None,
-            "error": None,
-        }
+        # Step 2: Get or create Patient
+        # If MRN exists, reuse that patient row
+        patient, _ = Patient.objects.get_or_create(
+            mrn=body.get('mrn', ''),
+            defaults={
+                'first_name': body.get('first_name', ''),
+                'last_name': body.get('last_name', ''),
+                'date_of_birth': body.get('date_of_birth', None),
+            }
+        )
 
-        # 同步调用 LLM（用户在这里等 10-20 秒）
-        call_llm(order_id, body)
+        # Step 3: Create Order row (always new — each submission = new order)
+        order = Order.objects.create(
+            patient=patient,
+            provider=provider,
+            medication_name=body.get('medication_name', ''),
+            primary_diagnosis=body.get('primary_diagnosis', ''),
+            additional_diagnoses=body.get('additional_diagnoses', []),
+            medication_history=body.get('medication_history', []),
+            patient_records=body.get('patient_records', ''),
+        )
 
-        # LLM 跑完了，返回结果给前端
-        order = orders_store[order_id]
+        # Step 4: Create CarePlan row (starts as pending)
+        care_plan = CarePlan.objects.create(order=order)
+
+        # Step 5: Synchronous LLM call — user waits here (Day 4 will fix this)
+        call_llm(care_plan, patient, order)
+
+        # Refresh to get latest status after LLM call
+        care_plan.refresh_from_db()
+
         return JsonResponse({
-            "id": order_id,
-            "status": order["status"],
-            "care_plan_content": order["care_plan_content"],
-            "error": order["error"],
+            "id": str(order.id),
+            "status": care_plan.status,
+            "care_plan_content": care_plan.content if care_plan.status == 'completed' else None,
+            "error": care_plan.error_message if care_plan.status == 'failed' else None,
         })
 
 
 @method_decorator(csrf_exempt, name='dispatch')
 class OrderDetailView(View):
     """
-    GET /api/orders/{id}/ → 查询某个订单的状态和 care plan
+    GET /api/orders/{id}/  →  Look up order + care plan from database.
     """
 
     def get(self, request, order_id):
-        order = orders_store.get(order_id)
-
-        if not order:
+        try:
+            # select_related: fetches order + care_plan + patient + provider in ONE query
+            # instead of 4 separate queries (performance optimization)
+            order = Order.objects.select_related(
+                'care_plan', 'patient', 'provider'
+            ).get(id=order_id)
+        except Order.DoesNotExist:
             return JsonResponse({"error": "Order not found"}, status=404)
 
+        care_plan = order.care_plan
         return JsonResponse({
-            "id": order["id"],
-            "status": order["status"],
-            # 只有 completed 才返回 care plan 内容
-            "care_plan_content": order["care_plan_content"] if order["status"] == "completed" else None,
-            "error": order["error"],
+            "id": str(order.id),
+            "patient": f"{order.patient.first_name} {order.patient.last_name}",
+            "medication": order.medication_name,
+            "provider": order.provider.name,
+            "status": care_plan.status,
+            "care_plan_content": care_plan.content if care_plan.status == 'completed' else None,
+            "error": care_plan.error_message if care_plan.status == 'failed' else None,
+            "created_at": order.created_at.isoformat(),
+            "completed_at": care_plan.completed_at.isoformat() if care_plan.completed_at else None,
         })
