@@ -18,12 +18,12 @@ export default function App() {
   });
 
   // UI 状态
-  const [loading, setLoading] = useState(false);  // 是否在等待 LLM
-  const [result, setResult] = useState(null);      // 返回的结果
-  const [error, setError] = useState(null);        // 错误信息
+  const [loading, setLoading] = useState(false); // 是否在等待 LLM
+  const [result, setResult] = useState(null); // 返回的结果
+  const [error, setError] = useState(null); // 错误信息
 
   // 处理表单输入变化
-  const handleChange = (e) => {
+  const handleChange = e => {
     setForm({ ...form, [e.target.name]: e.target.value });
   };
 
@@ -40,40 +40,24 @@ export default function App() {
         // 把多行文字字段转成数组
         body: JSON.stringify({
           ...form,
-          additional_diagnoses: form.additional_diagnoses
-            .split("\n")
-            .filter((s) => s.trim()),
-          medication_history: form.medication_history
-            .split("\n")
-            .filter((s) => s.trim()),
+          provider_npi: form.referring_provider_npi,
+          additional_diagnoses: form.additional_diagnoses.split("\n").filter(s => s.trim()),
+          medication_history: form.medication_history.split("\n").filter(s => s.trim()),
         }),
       });
 
       const data = await response.json();
 
-      if (data.status === "completed") {
-        setResult(data);
+      if (!response.ok) {
+        setError(data.error || "Request failed");
       } else {
-        // failed
-        setError(data.error || "Care plan generation failed");
+        setResult(data);
       }
     } catch (err) {
       setError("Network error: " + err.message);
     } finally {
       setLoading(false);
     }
-  };
-
-  // 下载 care plan 为 .txt 文件
-  const handleDownload = () => {
-    if (!result?.care_plan_content) return;
-    const blob = new Blob([result.care_plan_content], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `careplan_${result.id}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
   return (
@@ -86,21 +70,52 @@ export default function App() {
         <h2 style={styles.sectionTitle}>Patient & Order Information</h2>
 
         <div style={styles.row}>
-          <Field label="First Name" name="first_name" value={form.first_name} onChange={handleChange} />
-          <Field label="Last Name" name="last_name" value={form.last_name} onChange={handleChange} />
+          <Field
+            label="First Name"
+            name="first_name"
+            value={form.first_name}
+            onChange={handleChange}
+          />
+          <Field
+            label="Last Name"
+            name="last_name"
+            value={form.last_name}
+            onChange={handleChange}
+          />
         </div>
 
         <div style={styles.row}>
           <Field label="MRN (6 digits)" name="mrn" value={form.mrn} onChange={handleChange} />
-          <Field label="Medication Name" name="medication_name" value={form.medication_name} onChange={handleChange} />
+          <Field
+            label="Medication Name"
+            name="medication_name"
+            value={form.medication_name}
+            onChange={handleChange}
+          />
         </div>
 
         <div style={styles.row}>
-          <Field label="Referring Provider" name="referring_provider" value={form.referring_provider} onChange={handleChange} />
-          <Field label="Provider NPI (10 digits)" name="referring_provider_npi" value={form.referring_provider_npi} onChange={handleChange} />
+          <Field
+            label="Referring Provider"
+            name="referring_provider"
+            value={form.referring_provider}
+            onChange={handleChange}
+          />
+          <Field
+            label="Provider NPI (10 digits)"
+            name="referring_provider_npi"
+            value={form.referring_provider_npi}
+            onChange={handleChange}
+          />
         </div>
 
-        <Field label="Primary Diagnosis (ICD-10)" name="primary_diagnosis" value={form.primary_diagnosis} onChange={handleChange} fullWidth />
+        <Field
+          label="Primary Diagnosis (ICD-10)"
+          name="primary_diagnosis"
+          value={form.primary_diagnosis}
+          onChange={handleChange}
+          fullWidth
+        />
 
         <Field
           label="Additional Diagnoses (one per line)"
@@ -135,7 +150,7 @@ export default function App() {
           disabled={loading}
           style={loading ? styles.buttonDisabled : styles.button}
         >
-          {loading ? "⏳ Generating Care Plan... (10-30 sec)" : "Generate Care Plan"}
+          {loading ? "Submitting..." : "Generate Care Plan"}
         </button>
       </div>
 
@@ -146,17 +161,14 @@ export default function App() {
         </div>
       )}
 
-      {/* ===== 结果显示：只有 completed 才显示 ===== */}
-      {result?.status === "completed" && (
+      {/* ===== 结果显示：提交成功显示确认 ===== */}
+      {result && (
         <div style={styles.resultCard}>
-          <div style={styles.resultHeader}>
-            <h2 style={{ margin: 0 }}>✅ Care Plan Generated</h2>
-            <button onClick={handleDownload} style={styles.downloadButton}>
-              ⬇ Download .txt
-            </button>
-          </div>
+          <h2 style={{ margin: 0 }}>Order Received</h2>
           <p style={styles.orderId}>Order ID: {result.id}</p>
-          <pre style={styles.careplanText}>{result.care_plan_content}</pre>
+          <p style={styles.orderId}>Care Plan ID: {result.careplan_id}</p>
+          <p>Status: {result.status}</p>
+          <p style={{ color: "#666" }}>{result.message}</p>
         </div>
       )}
     </div>
@@ -187,20 +199,87 @@ function Field({ label, name, value, onChange, fullWidth, multiline, rows = 3 })
 
 // ===== 简单样式 =====
 const styles = {
-  container: { maxWidth: 900, margin: "0 auto", padding: "32px 16px", fontFamily: "system-ui, sans-serif" },
+  container: {
+    maxWidth: 900,
+    margin: "0 auto",
+    padding: "32px 16px",
+    fontFamily: "system-ui, sans-serif",
+  },
   title: { fontSize: 28, fontWeight: 700, margin: 0 },
   subtitle: { color: "#666", marginTop: 4, marginBottom: 32 },
-  card: { background: "#fff", border: "1px solid #e0e0e0", borderRadius: 8, padding: 24, marginBottom: 24 },
+  card: {
+    background: "#fff",
+    border: "1px solid #e0e0e0",
+    borderRadius: 8,
+    padding: 24,
+    marginBottom: 24,
+  },
   sectionTitle: { marginTop: 0, marginBottom: 20, fontSize: 18 },
   row: { display: "flex", gap: 16, flexWrap: "wrap" },
   label: { display: "block", marginBottom: 4, fontWeight: 600, fontSize: 14, color: "#333" },
-  input: { width: "100%", padding: "8px 12px", border: "1px solid #ccc", borderRadius: 4, fontSize: 14, boxSizing: "border-box" },
-  button: { marginTop: 8, padding: "12px 32px", background: "#2563eb", color: "#fff", border: "none", borderRadius: 6, fontSize: 16, cursor: "pointer", fontWeight: 600 },
-  buttonDisabled: { marginTop: 8, padding: "12px 32px", background: "#93c5fd", color: "#fff", border: "none", borderRadius: 6, fontSize: 16, cursor: "not-allowed", fontWeight: 600 },
-  errorCard: { background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8, padding: 16, marginBottom: 24, color: "#991b1b" },
+  input: {
+    width: "100%",
+    padding: "8px 12px",
+    border: "1px solid #ccc",
+    borderRadius: 4,
+    fontSize: 14,
+    boxSizing: "border-box",
+  },
+  button: {
+    marginTop: 8,
+    padding: "12px 32px",
+    background: "#2563eb",
+    color: "#fff",
+    border: "none",
+    borderRadius: 6,
+    fontSize: 16,
+    cursor: "pointer",
+    fontWeight: 600,
+  },
+  buttonDisabled: {
+    marginTop: 8,
+    padding: "12px 32px",
+    background: "#93c5fd",
+    color: "#fff",
+    border: "none",
+    borderRadius: 6,
+    fontSize: 16,
+    cursor: "not-allowed",
+    fontWeight: 600,
+  },
+  errorCard: {
+    background: "#fef2f2",
+    border: "1px solid #fca5a5",
+    borderRadius: 8,
+    padding: 16,
+    marginBottom: 24,
+    color: "#991b1b",
+  },
   resultCard: { background: "#f0fdf4", border: "1px solid #86efac", borderRadius: 8, padding: 24 },
-  resultHeader: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
+  resultHeader: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 8,
+  },
   orderId: { color: "#666", fontSize: 13, marginTop: 4, marginBottom: 16 },
-  careplanText: { whiteSpace: "pre-wrap", fontFamily: "monospace", fontSize: 14, lineHeight: 1.6, background: "#fff", padding: 16, borderRadius: 4, border: "1px solid #d1fae5" },
-  downloadButton: { padding: "8px 16px", background: "#16a34a", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 14 },
+  careplanText: {
+    whiteSpace: "pre-wrap",
+    fontFamily: "monospace",
+    fontSize: 14,
+    lineHeight: 1.6,
+    background: "#fff",
+    padding: 16,
+    borderRadius: 4,
+    border: "1px solid #d1fae5",
+  },
+  downloadButton: {
+    padding: "8px 16px",
+    background: "#16a34a",
+    color: "#fff",
+    border: "none",
+    borderRadius: 4,
+    cursor: "pointer",
+    fontSize: 14,
+  },
 };
